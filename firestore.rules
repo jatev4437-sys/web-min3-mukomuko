@@ -91,6 +91,12 @@ service cloud.firestore {
       return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
     }
 
+    function hasValidQueryLimit(maxLimit) {
+      return !('limit' in request.query) ||
+        request.query.limit == null ||
+        request.query.limit <= maxLimit;
+    }
+
     // ===============================================================
     // Domain Validators (Called in BOTH create and update rules)
     // ===============================================================
@@ -153,7 +159,7 @@ service cloud.firestore {
 
     match /eujian_state/{stateKey} {
       allow get: if isSignedIn() && isValidStateKey(stateKey);
-      allow list: if isSignedIn() && (request.query.limit == null || request.query.limit <= 50);
+      allow list: if isSignedIn() && hasValidQueryLimit(50);
       allow create: if isStaff() && isValidStateKey(stateKey) && isValidStateDoc(request.resource.data);
       allow update: if isStaff() && isValidStateKey(stateKey) && isValidStateDoc(request.resource.data);
       allow delete: if false;
@@ -165,11 +171,11 @@ service cloud.firestore {
         (isSignedIn() && resource.data.uid == request.auth.uid)
       );
       allow list: if (
-        isStaff() && (request.query.limit == null || request.query.limit <= 5000)
+        isStaff() && hasValidQueryLimit(5000)
       ) || (
         isSignedIn() &&
         resource.data.uid == request.auth.uid &&
-        (request.query.limit == null || request.query.limit <= 200)
+        hasValidQueryLimit(200)
       );
       allow create: if isValidAttemptId(attemptId) &&
         isSignedIn() &&

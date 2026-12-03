@@ -13,6 +13,7 @@ import {
   doc,
   query,
   where,
+  limit,
   getDocs,
   setDoc,
   deleteDoc,
@@ -218,19 +219,20 @@ async function attachAndHydrate(user) {
   detachListeners();
   if (!user) return;
   const staff = isStaffUser(user);
+  const stateQuery = query(collection(db, 'eujian_state'), limit(50));
   const attemptsQuery = staff
-    ? collection(db, 'eujian_attempts')
-    : query(collection(db, 'eujian_attempts'), where('uid', '==', user.uid));
+    ? query(collection(db, 'eujian_attempts'), limit(5000))
+    : query(collection(db, 'eujian_attempts'), where('uid', '==', user.uid), limit(200));
 
   const [stateSnap, attemptsSnap] = await Promise.all([
-    getDocs(collection(db, 'eujian_state')),
+    getDocs(stateQuery),
     getDocs(attemptsQuery)
   ]);
   applyStateSnap(stateSnap);
   applyAttemptsSnap(attemptsSnap);
   cloudConnected = true;
 
-  unsubState = onSnapshot(collection(db, 'eujian_state'), (snap) => {
+  unsubState = onSnapshot(stateQuery, (snap) => {
     applyStateSnap(snap);
   }, (err) => console.warn('[E-Ujian Cloud] state listener error:', err));
 
