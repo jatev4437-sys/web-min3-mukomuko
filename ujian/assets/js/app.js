@@ -847,7 +847,12 @@
         '<div class="brand-logo logo-img"><img src="assets/img/logo-kemenag.svg" alt="Logo Kementerian Agama RI"></div>' +
         '<div><strong>E-UJIAN</strong><span>MIN 3 Mukomuko</span></div>' +
       '</a>' +
-      '<nav class="sidebar-nav">' + groups + '</nav>' +
+      '<nav class="sidebar-nav">' + groups +
+        '<div class="nav-group">' +
+          '<div class="nav-label">Website Madrasah</div>' +
+          '<a class="nav-item" href="../">' + icon('arrow-left') + '<span>Website Utama MIN 3</span></a>' +
+        '</div>' +
+      '</nav>' +
       '<div class="sidebar-foot">' +
         '<div class="tp-card">' +
           '<span class="tp-label">Tahun Pelajaran</span>' +
