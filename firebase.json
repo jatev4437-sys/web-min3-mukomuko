@@ -1,10 +1,16 @@
 {
+  "firestore": {
+    "rules": "firestore.rules",
+    "indexes": "firestore.indexes.json"
+  },
   "hosting": {
     "public": ".",
     "ignore": [
       "firebase.json",
       ".firebaserc",
       ".gitignore",
+      "firestore.rules",
+      "firestore.indexes.json",
       ".git/**",
       ".firebase/**",
       "**/.*",

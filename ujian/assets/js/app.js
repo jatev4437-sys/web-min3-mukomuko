@@ -26,9 +26,15 @@
     },
     set: function (key, value) {
       try { localStorage.setItem(key, JSON.stringify(value)); } catch (err) { /* ignore */ }
+      if (window.EUJIAN_CLOUD && typeof window.EUJIAN_CLOUD.push === 'function') {
+        window.EUJIAN_CLOUD.push(key, value);
+      }
     },
     del: function (key) {
       try { localStorage.removeItem(key); } catch (err) { /* ignore */ }
+      if (window.EUJIAN_CLOUD && typeof window.EUJIAN_CLOUD.remove === 'function') {
+        window.EUJIAN_CLOUD.remove(key);
+      }
     }
   };
 
@@ -5943,9 +5949,25 @@
     if (pages[page]) pages[page]();
   }
 
+  function startApp() {
+    var cloud = window.EUJIAN_CLOUD;
+    if (cloud && cloud.ready && typeof cloud.ready.then === 'function') {
+      var done = false;
+      var runOnce = function () {
+        if (done) return;
+        done = true;
+        boot();
+      };
+      cloud.ready.then(runOnce, runOnce);
+      setTimeout(runOnce, 2500);
+    } else {
+      boot();
+    }
+  }
+
   if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', boot);
+    document.addEventListener('DOMContentLoaded', startApp);
   } else {
-    boot();
+    startApp();
   }
 })();
