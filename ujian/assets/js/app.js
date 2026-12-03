@@ -1002,7 +1002,12 @@
       if (event.target.closest('#logoutBtn')) {
         store.del('eujian.session');
         toast('Anda telah keluar dari sistem.');
-        setTimeout(function () { window.location.href = 'login.html'; }, 450);
+        var doRedirect = function () { window.location.href = 'login.html'; };
+        if (window.EUJIAN_CLOUD && typeof window.EUJIAN_CLOUD.signOut === 'function') {
+          window.EUJIAN_CLOUD.signOut().then(doRedirect, doRedirect);
+        } else {
+          setTimeout(doRedirect, 450);
+        }
         return;
       }
       if (event.target.closest('[data-close]')) closeModal();
@@ -1516,6 +1521,9 @@
       if (changePwd) {
         pwds[account.username] = newPwd;
         store.set('eujian.passwords', pwds);
+        if (window.EUJIAN_CLOUD && typeof window.EUJIAN_CLOUD.changeStaffPassword === 'function') {
+          window.EUJIAN_CLOUD.changeStaffPassword(newPwd);
+        }
       }
       if (rename) {
         var profiles = getProfiles();
@@ -5234,6 +5242,9 @@
       if (sessionLogout) {
         sessionLogout.onclick = function () {
           store.del('eujian.session');
+          if (window.EUJIAN_CLOUD && typeof window.EUJIAN_CLOUD.signOut === 'function') {
+            window.EUJIAN_CLOUD.signOut();
+          }
           toast('Anda telah keluar dari sistem.');
           sessionEl.innerHTML = '';
           var tabsEl = document.getElementById('roleTabs');
@@ -5327,15 +5338,48 @@
           }
           return;
         }
-        store.set('eujian.session', {
-          role: acc.role,
-          name: acc.name,
-          username: acc.username,
-          detail: acc.detail,
-          loginAt: Date.now()
-        });
-        toast('Berhasil masuk. Selamat datang, ' + acc.name.split(',')[0] + '!');
-        setTimeout(function () { window.location.href = homeFor(acc.role); }, 500);
+        var completeLogin = function () {
+          store.set('eujian.session', {
+            role: acc.role,
+            name: acc.name,
+            username: acc.username,
+            detail: acc.detail,
+            loginAt: Date.now()
+          });
+          toast('Berhasil masuk. Selamat datang, ' + acc.name.split(',')[0] + '!');
+          setTimeout(function () { window.location.href = homeFor(acc.role); }, 500);
+        };
+
+        var cloud = window.EUJIAN_CLOUD;
+        if (cloud && STAFF_ROLES.indexOf(acc.role) > -1 && typeof cloud.signInStaff === 'function') {
+          var submitBtn = form.querySelector('button[type="submit"]');
+          if (submitBtn) submitBtn.disabled = true;
+          cloud.signInStaff(acc.username, password).then(function (res) {
+            if (submitBtn) submitBtn.disabled = false;
+            if (res && res.ok) {
+              completeLogin();
+              return;
+            }
+            if (errorEl) {
+              errorEl.hidden = false;
+              errorEl.textContent = (res && res.message) || 'Gagal verifikasi Firebase Auth untuk akun staf.';
+            }
+          });
+          return;
+        }
+        if (cloud && acc.role === 'siswa' && typeof cloud.signInStudent === 'function') {
+          var sBtn = form.querySelector('button[type="submit"]');
+          if (sBtn) sBtn.disabled = true;
+          cloud.signInStudent().then(function () {
+            if (sBtn) sBtn.disabled = false;
+            completeLogin();
+          }, function () {
+            if (sBtn) sBtn.disabled = false;
+            completeLogin();
+          });
+          return;
+        }
+        completeLogin();
       });
     }
   }

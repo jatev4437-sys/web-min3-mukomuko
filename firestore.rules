@@ -4,18 +4,24 @@ rules_version = '2';
 // Assumed Data Model — E-Ujian MIN 3 Mukomuko (web-min3-mukomuko)
 // ===============================================================
 //
-// SECURITY NOTICE (Prototype / Pre-Firebase-Auth):
-// This static HTML/JS portal currently uses client-side login (NISN for
-// students, username/password for staff) without Firebase Authentication,
-// so `request.auth` is `null` on all requests. These rules enforce the
-// strictest possible schema, document-ID allowlist, type, immutability,
-// and payload-size validation without breaking the current client app.
+// Authentication Model:
+//   - Staff: Firebase Auth Email/Password (`admin@min3mukomuko.sch.id`,
+//     `guru@min3mukomuko.sch.id`, `kepala@min3mukomuko.sch.id`) or
+//     explicit UID presence in `eujian_staff/{uid}` (managed server-side).
+//   - Students: Firebase Auth Anonymous (`request.auth != null`).
+//   - Unauthenticated requests (`request.auth == null`) are denied on
+//     all collections.
 //
-// IMPORTANT FOR PRODUCTION:
-// Migrate authentication to Firebase Auth with role-based custom claims
-// (e.g., `request.auth.token.role == 'admin'`) and UID-scoped ownership,
-// and move sensitive credential/profile state (`akun`, `passwords`,
-// `profiles`) out of unauthenticated client-readable documents.
+// Hardening Note:
+//   Once legacy client-side credential state (`akun`, `passwords`) is
+//   fully retired in favor of Firebase Auth, remove those keys from
+//   `eujian_state` so signed-in students cannot read legacy credentials.
+//
+// Collection: eujian_staff
+// Document ID: {uid} — Firebase Auth UID of an authorized staff member
+// Operations:
+//   - get: allowed only for the authenticated user reading their own doc
+//   - list, write: denied (managed exclusively via Firebase Console / Admin SDK)
 //
 // Collection: eujian_state
 // Document ID: {stateKey} — MUST be one of the 14 allowlisted keys:
@@ -27,22 +33,25 @@ rules_version = '2';
 //   - payload: string (required, max 900,000 bytes) - serialized JSON state
 //   - updatedAt: timestamp (required) - last update timestamp
 // Operations:
-//   - get: allowed for valid allowlisted stateKey
-//   - list: allowed for collection sync (getDocs / onSnapshot); writes only
-//     permit the 14 allowlisted keys
-//   - create, update: allowed for valid stateKey with strict schema
+//   - get: signed-in users for allowlisted stateKey
+//   - list: signed-in users (limit null or <= 50)
+//   - create, update: verified staff only, with strict schema validation
 //   - delete: denied (clearing state overwrites payload with empty JSON)
 //
 // Collection: eujian_attempts
 // Document ID: {attemptId} — non-empty string, max 128 chars
 // Fields:
 //   - id: string (required, immutable on update, 1..128 chars) - attempt ID
+//   - uid: string (required, immutable on update, 1..128 chars) - owner Auth UID
 //   - payload: string (required, max 500,000 bytes) - serialized attempt JSON
 //   - updatedAt: timestamp (required) - last update timestamp
 // Operations:
-//   - get, delete: allowed for valid attemptId
-//   - list: allowed for collection sync (getDocs / onSnapshot)
-//   - create, update: allowed for valid attemptId with strict schema
+//   - get: staff, or signed-in student owning the attempt (resource.data.uid == auth.uid)
+//   - list: staff (limit null or <= 5000), or signed-in student filtered by
+//     `where('uid', '==', auth.currentUser.uid)` (limit null or <= 200)
+//   - create: staff, or signed-in student creating their own attempt (uid == auth.uid)
+//   - update: staff, or signed-in student updating their own attempt; `id` and `uid` immutable
+//   - delete: verified staff only
 //
 // All other paths: denied by default.
 // ===============================================================
@@ -54,39 +63,30 @@ service cloud.firestore {
     // Helper Functions
     // ===============================================================
 
-    // Check if the user is authenticated (reserved for Firebase Auth migration)
-    function isAuthenticated() {
+    function isSignedIn() {
       return request.auth != null;
     }
 
-    // Check if the authenticated user owns the resource (reserved for migration)
-    function isOwner(userId) {
-      return isAuthenticated() && request.auth.uid == userId;
+    function isStaff() {
+      return isSignedIn() && (
+        (request.auth.token.firebase.sign_in_provider == 'password' &&
+         request.auth.token.email in [
+           'admin@min3mukomuko.sch.id',
+           'guru@min3mukomuko.sch.id',
+           'kepala@min3mukomuko.sch.id'
+         ]) ||
+        exists(/databases/$(database)/documents/eujian_staff/$(request.auth.uid))
+      );
     }
 
-    // Verify UID hasn't been tampered with on create (reserved for migration)
-    function uidUnchanged() {
-      return !('uid' in request.resource.data) ||
-        request.resource.data.uid == request.auth.uid;
-    }
-
-    // Ensure UID field is not modified on update (reserved for migration)
-    function uidNotModified() {
-      return !('uid' in request.resource.data) ||
-        request.resource.data.uid == resource.data.uid;
-    }
-
-    // Validate that all required fields exist
     function hasRequiredFields(fields) {
       return request.resource.data.keys().hasAll(fields);
     }
 
-    // Validate that the document contains only the allowed fields
     function hasOnlyAllowedFields(fields) {
       return request.resource.data.keys().hasOnly(fields);
     }
 
-    // Validate that immutable fields have not changed on update
     function areImmutableFieldsUnchanged(fields) {
       return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
     }
@@ -129,11 +129,14 @@ service cloud.firestore {
     }
 
     function isValidAttemptDoc(data) {
-      return hasOnlyAllowedFields(['id', 'payload', 'updatedAt']) &&
-        hasRequiredFields(['id', 'payload', 'updatedAt']) &&
+      return hasOnlyAllowedFields(['id', 'uid', 'payload', 'updatedAt']) &&
+        hasRequiredFields(['id', 'uid', 'payload', 'updatedAt']) &&
         data.id is string &&
         data.id.size() > 0 &&
         data.id.size() <= 128 &&
+        data.uid is string &&
+        data.uid.size() > 0 &&
+        data.uid.size() <= 128 &&
         data.payload is string &&
         data.payload.size() <= 500000 &&
         data.updatedAt is timestamp;
@@ -143,22 +146,40 @@ service cloud.firestore {
     // Collection Rules
     // ===============================================================
 
+    match /eujian_staff/{uid} {
+      allow get: if isSignedIn() && request.auth.uid == uid;
+      allow list, write: if false;
+    }
+
     match /eujian_state/{stateKey} {
-      allow get: if isValidStateKey(stateKey);
-      allow list: if request.query.limit == null || request.query.limit <= 50;
-      allow create: if isValidStateKey(stateKey) && isValidStateDoc(request.resource.data);
-      allow update: if isValidStateKey(stateKey) && isValidStateDoc(request.resource.data);
+      allow get: if isSignedIn() && isValidStateKey(stateKey);
+      allow list: if isSignedIn() && (request.query.limit == null || request.query.limit <= 50);
+      allow create: if isStaff() && isValidStateKey(stateKey) && isValidStateDoc(request.resource.data);
+      allow update: if isStaff() && isValidStateKey(stateKey) && isValidStateDoc(request.resource.data);
       allow delete: if false;
     }
 
     match /eujian_attempts/{attemptId} {
-      allow get: if isValidAttemptId(attemptId);
-      allow list: if request.query.limit == null || request.query.limit <= 5000;
-      allow create: if isValidAttemptId(attemptId) && isValidAttemptDoc(request.resource.data);
+      allow get: if isValidAttemptId(attemptId) && (
+        isStaff() ||
+        (isSignedIn() && resource.data.uid == request.auth.uid)
+      );
+      allow list: if (
+        isStaff() && (request.query.limit == null || request.query.limit <= 5000)
+      ) || (
+        isSignedIn() &&
+        resource.data.uid == request.auth.uid &&
+        (request.query.limit == null || request.query.limit <= 200)
+      );
+      allow create: if isValidAttemptId(attemptId) &&
+        isSignedIn() &&
+        isValidAttemptDoc(request.resource.data) &&
+        (isStaff() || request.resource.data.uid == request.auth.uid);
       allow update: if isValidAttemptId(attemptId) &&
         isValidAttemptDoc(request.resource.data) &&
-        areImmutableFieldsUnchanged(['id']);
-      allow delete: if isValidAttemptId(attemptId);
+        areImmutableFieldsUnchanged(['id', 'uid']) &&
+        (isStaff() || (isSignedIn() && resource.data.uid == request.auth.uid));
+      allow delete: if isStaff() && isValidAttemptId(attemptId);
     }
 
     // Default deny all other collections and subcollections
