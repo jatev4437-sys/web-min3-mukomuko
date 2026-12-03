@@ -805,16 +805,9 @@
   ];
 
   var NAV_SISWA = [
-    { group: 'Portal Siswa', items: [
-      { id: 'beranda-siswa', href: 'beranda-siswa.html', label: 'Beranda', icon: 'home' },
-      { id: 'jadwal', href: 'jadwal-ujian.html', label: 'Jadwal Ujian', icon: 'calendar' },
-      { id: 'ujian', href: 'ujian.html', label: 'Pelaksanaan Ujian', icon: 'monitor' },
-      { id: 'sinkron', href: 'sinkron-soal.html', label: 'Sinkronisasi Soal', icon: 'refresh' },
+    { group: 'Ujian Siswa', items: [
+      { id: 'ujian', href: 'ujian.html', label: 'Kerjakan Ujian', icon: 'monitor' },
       { id: 'hasil', href: 'hasil-ujian.html', label: 'Hasil Ujian', icon: 'bar-chart' }
-    ]},
-    { group: 'Informasi', items: [
-      { id: 'akun', href: 'akun-siswa.html', label: 'Akun & Kata Sandi', icon: 'key' },
-      { id: 'profil', href: 'profil.html', label: 'Profil Madrasah', icon: 'building' }
     ]}
   ];
 
@@ -861,10 +854,10 @@
     }).join('');
 
     var footLink = role === 'siswa'
-      ? '<a href="jadwal-ujian.html">Lihat jadwal ujian &rarr;</a>'
+      ? '<a href="hasil-ujian.html">Lihat hasil ujian &rarr;</a>'
       : '<a href="pengaturan.html">Ubah pengaturan &rarr;</a>';
 
-    return '<a class="brand" href="' + (role === 'siswa' ? 'beranda-siswa.html' : 'index.html') + '">' +
+    return '<a class="brand" href="' + (role === 'siswa' ? 'ujian.html' : 'index.html') + '">' +
         '<div class="brand-logo logo-img"><img src="assets/img/logo-kemenag.svg" alt="Logo Kementerian Agama RI"></div>' +
         '<div><strong>E-UJIAN</strong><span>MIN 3 Mukomuko</span></div>' +
       '</a>' +
@@ -3857,19 +3850,77 @@
         : '<div class="exam-start-user">' + icon('info') + '<div><strong>Mode demo</strong>Anda mengerjakan sebagai tamu. <a class="link" href="login.html">Masuk</a> sebagai siswa untuk pengalaman penuh.</div></div>';
 
       if (needSync) {
+        var studentLevel = '';
+        if (session && session.detail) {
+          var lm = /Kelas\s+(\d)/.exec(session.detail);
+          if (lm) studentLevel = lm[1];
+        }
+        var allQ = getQuestions().filter(function (q) {
+          return !studentLevel || !q.kelas || String(q.kelas) === studentLevel;
+        });
+        var byMapel = {};
+        allQ.forEach(function (q) {
+          var m = q.mapel || 'Umum';
+          if (!byMapel[m]) byMapel[m] = [];
+          byMapel[m].push(q);
+        });
+        var mapels = Object.keys(byMapel).sort();
+        var doneMapels = {};
+        getStudentAttempts().forEach(function (att) {
+          if (session && (att.nama === session.name || att.nisn === session.username)) {
+            doneMapels[att.mapel] = att;
+          }
+        });
+
+        var cardsHtml = mapels.length
+          ? '<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:12px;margin-bottom:16px">' +
+              mapels.map(function (m) {
+                var list = byMapel[m];
+                var done = doneMapels[m];
+                return '<div class="card" style="padding:16px;display:flex;flex-direction:column;gap:10px;border:1px solid var(--border)">' +
+                  '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px">' +
+                    '<strong>' + esc(m) + '</strong>' +
+                    (done ? '<span class="badge success">Selesai · ' + esc(done.pgScore) + '</span>' : '<span class="badge info">' + list.length + ' soal</span>') +
+                  '</div>' +
+                  '<span class="muted small">' + (studentLevel ? 'Kelas ' + esc(studentLevel) : 'Semua Kelas') + ' · Durasi ' + durationMin + ' menit</span>' +
+                  '<button type="button" class="btn' + (done ? ' outline' : '') + '" data-pick-mapel="' + esc(m) + '">' +
+                    (done ? 'Kerjakan Lagi' : 'Mulai Ujian') + ' ' + icon('arrow-right') +
+                  '</button>' +
+                '</div>';
+              }).join('') +
+            '</div>'
+          : '<div class="result-note" style="margin:0 0 16px">' + icon('info') + '<span>Belum ada soal ujian yang diunggah oleh guru/admin untuk kelas Anda. Silakan tunggu atau hubungi pengawas.</span></div>';
+
         root.innerHTML = '<section class="exam-start card">' +
             '<div class="exam-cover">' +
-              '<span class="badge warn">Belum ada soal tersinkron</span>' +
-              '<h2>Soal ujian belum tersedia</h2>' +
-              '<p>Sinkronkan soal dari bank soal admin/guru terlebih dahulu sebelum memulai ujian.</p>' +
+              '<span class="badge gold">Portal Ujian Siswa</span>' +
+              '<h2>Pilih Mata Pelajaran</h2>' +
+              '<p>Klik tombol <b>Mulai Ujian</b> pada mata pelajaran yang akan dikerjakan.</p>' +
             '</div>' +
             '<div class="card-body">' +
-              '<div class="result-note" style="margin:0 0 16px">' + icon('info') + '<span>Soal ujian hanya dapat dikerjakan setelah proses sinkronisasi di halaman Sinkronisasi Soal.</span></div>' +
+              cardsHtml +
               '<div class="exam-start-foot">' + userCard +
-                '<a class="btn" href="sinkron-soal.html">' + icon('refresh') + 'Buka Sinkronisasi Soal</a>' +
+                '<a class="btn outline" href="hasil-ujian.html">' + icon('bar-chart') + 'Lihat Hasil Ujian</a>' +
               '</div>' +
             '</div>' +
           '</section>';
+
+        $$('[data-pick-mapel]', root).forEach(function (btn) {
+          btn.onclick = function () {
+            var chosen = btn.getAttribute('data-pick-mapel');
+            var list = byMapel[chosen] || [];
+            if (!list.length) return;
+            store.set('eujian.soalSiswa', {
+              username: session ? session.username : '',
+              mapel: chosen,
+              kelas: studentLevel || (list[0].kelas || ''),
+              syncedAt: Date.now(),
+              questions: list
+            });
+            store.del(ATTEMPT_KEY);
+            window.location.reload();
+          };
+        });
         return;
       }
 
@@ -3899,10 +3950,21 @@
               '<li>' + icon('check') + '<span>Setelah waktu habis, jawaban dikumpulkan secara otomatis oleh sistem.</span></li>' +
             '</ul>' +
             '<div class="exam-start-foot">' + userCard +
-              '<button type="button" class="btn" id="startExamBtn">Mulai Ujian ' + icon('arrow-right') + '</button>' +
+              '<div style="display:flex;gap:8px;flex-wrap:wrap">' +
+                (isSiswa ? '<button type="button" class="btn outline" id="changeMapelBtn">' + icon('arrow-left') + 'Ganti Mapel</button>' : '') +
+                '<button type="button" class="btn" id="startExamBtn">Mulai Ujian ' + icon('arrow-right') + '</button>' +
+              '</div>' +
             '</div>' +
           '</div>' +
         '</section>';
+      var changeBtn = document.getElementById('changeMapelBtn');
+      if (changeBtn) {
+        changeBtn.onclick = function () {
+          store.del('eujian.soalSiswa');
+          store.del(ATTEMPT_KEY);
+          window.location.reload();
+        };
+      }
       var btn = document.getElementById('startExamBtn');
       if (btn) btn.onclick = startAttempt;
     }
@@ -4203,11 +4265,19 @@
           (r.essayCount ? '<div class="result-note">' + icon('info') + '<span>Nilai akhir akan diperbarui setelah guru selesai mengoreksi ' + r.essayCount + ' soal uraian.</span></div>' : '') +
           '<div class="review"><h3>Rincian Jawaban</h3><p class="muted small" style="margin:0 0 4px">Tinjau jawaban pilihan ganda dan status soal uraian Anda.</p>' + review + '</div>' +
           '<div class="result-actions">' +
-            (isSiswa ? '<button type="button" class="btn outline" id="syncExamResult">' + icon('upload') + 'Sinkron Nilai</button>' : '') +
-            '<button type="button" class="btn outline" id="resetExam">' + icon('refresh') + 'Kerjakan Ulang</button>' +
+            (isSiswa ? '<button type="button" class="btn outline" id="chooseOtherExam">' + icon('arrow-left') + 'Pilih Mapel Lain</button>' : '<button type="button" class="btn outline" id="resetExam">' + icon('refresh') + 'Kerjakan Ulang</button>') +
             '<a class="btn" href="hasil-ujian.html">' + icon('bar-chart') + 'Lihat Hasil Ujian</a>' +
           '</div>' +
         '</section>';
+
+      var chooseOther = document.getElementById('chooseOtherExam');
+      if (chooseOther) {
+        chooseOther.onclick = function () {
+          store.del('eujian.soalSiswa');
+          store.del(ATTEMPT_KEY);
+          window.location.reload();
+        };
+      }
 
       var reset = document.getElementById('resetExam');
       if (reset) {
@@ -5344,7 +5414,7 @@
     var role = allowedRoles[0] || 'siswa';
     var allAccounts = DATA.accounts.concat(getTeacherAccounts(), getStudentAccounts()).map(withProfile);
     var session = getSession();
-    var homeFor = function (r) { return r === 'siswa' ? 'beranda-siswa.html' : 'index.html'; };
+    var homeFor = function (r) { return r === 'siswa' ? 'ujian.html' : 'index.html'; };
 
     var sessionEl = document.getElementById('loginSession');
     if (sessionEl) {
