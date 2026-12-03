@@ -3155,8 +3155,21 @@
         store.set('eujian.soalExtra', newQuestions.concat(extra));
         rows = [];
         renderPreview();
-        toast(newQuestions.length + ' soal berhasil disimpan ke bank soal.');
-        setTimeout(function () { window.location.href = 'bank-soal.html'; }, 900);
+        var goBank = function () { window.location.href = 'bank-soal.html'; };
+        if (window.EUJIAN_CLOUD && typeof window.EUJIAN_CLOUD.flush === 'function') {
+          toast('Menyimpan ' + newQuestions.length + ' soal ke Firebase...');
+          window.EUJIAN_CLOUD.flush().then(function (res) {
+            if (res && res.ok === false) {
+              toast(res.message || 'Gagal menyimpan ke Firebase. Pastikan sudah login sebagai staf.', 'danger');
+              return;
+            }
+            toast(newQuestions.length + ' soal berhasil disimpan ke Firebase!');
+            setTimeout(goBank, 500);
+          });
+        } else {
+          toast(newQuestions.length + ' soal berhasil disimpan ke bank soal.');
+          setTimeout(goBank, 900);
+        }
       });
     });
 

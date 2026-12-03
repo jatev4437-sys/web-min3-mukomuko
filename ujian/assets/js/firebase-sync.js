@@ -17,6 +17,7 @@ import {
   getDocs,
   setDoc,
   deleteDoc,
+  writeBatch,
   onSnapshot,
   serverTimestamp
 } from 'https://www.gstatic.com/firebasejs/11.6.0/firebase-firestore.js';
@@ -66,11 +67,19 @@ const db = getFirestore(app);
 let knownAttemptIds = new Set();
 let knownQuestionIds = new Set();
 let knownQuestionHashes = new Map();
+let pendingWrites = new Set();
 let isApplyingRemote = false;
 let cloudConnected = false;
 let unsubState = null;
 let unsubQuestions = null;
 let unsubAttempts = null;
+
+function trackWrite(promise) {
+  const p = Promise.resolve(promise);
+  pendingWrites.add(p);
+  p.finally(() => pendingWrites.delete(p));
+  return p;
+}
 
 function shortKey(fullKey) {
   return String(fullKey || '').replace(/^eujian\./, '');
@@ -189,7 +198,10 @@ function applyAttemptsSnap(snap) {
 
 async function pushQuestions(list) {
   const user = auth.currentUser;
-  if (!isStaffUser(user) || !Array.isArray(list)) return;
+  if (!isStaffUser(user)) {
+    throw new Error('Sesi Firebase Auth staf belum aktif. Klik Keluar lalu login ulang sebagai admin/guru.');
+  }
+  if (!Array.isArray(list)) return;
   const currentMap = new Map();
 
   for (let i = 0; i < list.length; i++) {
@@ -200,25 +212,33 @@ async function pushQuestions(list) {
     currentMap.set(docId, JSON.stringify(q));
   }
 
-  const ops = [];
+  const actions = [];
   for (const [docId, payload] of currentMap.entries()) {
     if (knownQuestionHashes.get(docId) === payload) continue;
-    ops.push(
-      setDoc(doc(db, 'eujian_questions', docId), {
-        id: docId,
-        payload,
-        updatedAt: serverTimestamp()
-      })
-    );
+    actions.push({ type: 'set', docId, payload });
   }
   for (const oldId of knownQuestionIds) {
     if (!currentMap.has(oldId)) {
-      ops.push(deleteDoc(doc(db, 'eujian_questions', oldId)));
+      actions.push({ type: 'del', docId: oldId });
     }
+  }
+
+  const CHUNK = 400;
+  for (let i = 0; i < actions.length; i += CHUNK) {
+    const batch = writeBatch(db);
+    const slice = actions.slice(i, i + CHUNK);
+    for (const act of slice) {
+      const ref = doc(db, 'eujian_questions', act.docId);
+      if (act.type === 'set') {
+        batch.set(ref, { id: act.docId, payload: act.payload, updatedAt: serverTimestamp() });
+      } else {
+        batch.delete(ref);
+      }
+    }
+    await batch.commit();
   }
   knownQuestionIds = new Set(currentMap.keys());
   knownQuestionHashes = currentMap;
-  if (ops.length) await Promise.all(ops);
 }
 
 async function pushAttempts(list) {
@@ -383,26 +403,35 @@ window.EUJIAN_CLOUD = {
       return { ok: false, message: err && err.message };
     }
   },
+  async flush() {
+    if (!pendingWrites.size) return { ok: true };
+    const results = await Promise.allSettled(Array.from(pendingWrites));
+    const failed = results.find((r) => r.status === 'rejected');
+    if (failed) return { ok: false, message: failed.reason && failed.reason.message ? failed.reason.message : 'Gagal menyimpan ke Firebase.' };
+    return { ok: true };
+  },
   push(fullKey, value) {
-    if (isApplyingRemote) return;
+    if (isApplyingRemote) return Promise.resolve();
     if (fullKey === ATTEMPTS_KEY) {
-      pushAttempts(value).catch((err) => {
+      return trackWrite(pushAttempts(value)).catch((err) => {
         console.error('[E-Ujian Cloud] Gagal menyimpan hasil ujian:', err);
+        throw err;
       });
-      return;
     }
     if (fullKey === QUESTIONS_KEY) {
-      pushQuestions(value).catch((err) => {
+      return trackWrite(pushQuestions(value)).catch((err) => {
         console.error('[E-Ujian Cloud] Gagal menyimpan bank soal:', err);
+        throw err;
       });
-      return;
     }
     const sk = shortKey(fullKey);
     if (SYNCED_STATE_KEYS.has(sk)) {
-      pushState(fullKey, value).catch((err) => {
+      return trackWrite(pushState(fullKey, value)).catch((err) => {
         console.error('[E-Ujian Cloud] Gagal menyimpan ' + sk + ':', err);
+        throw err;
       });
     }
+    return Promise.resolve();
   },
   remove(fullKey) {
     if (isApplyingRemote) return;
