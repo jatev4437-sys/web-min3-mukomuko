@@ -38,9 +38,9 @@ const STAFF_EMAIL_MAP = {
 const STAFF_EMAIL_SET = new Set(Object.values(STAFF_EMAIL_MAP));
 
 const SYNCED_STATE_KEYS = new Set([
-  'soalExtra',
   'soalDeleted',
-  'soalSiswa',
+  'schedulesExtra',
+  'schedulesDeleted',
   'absensiUjian',
   'studentsExtra',
   'studentsDeleted',
@@ -55,15 +55,21 @@ const SYNCED_STATE_KEYS = new Set([
 ]);
 
 const ATTEMPTS_KEY = 'eujian.attempts';
+const QUESTIONS_KEY = 'eujian.soalExtra';
+
+window.EUJIAN_MEM = window.EUJIAN_MEM || Object.create(null);
 
 const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
 const db = getFirestore(app);
 
 let knownAttemptIds = new Set();
+let knownQuestionIds = new Set();
+let knownQuestionHashes = new Map();
 let isApplyingRemote = false;
 let cloudConnected = false;
 let unsubState = null;
+let unsubQuestions = null;
 let unsubAttempts = null;
 
 function shortKey(fullKey) {
@@ -93,11 +99,25 @@ function makeAttemptDocId(rec, uid) {
   return (base.endsWith(suffix) ? base : (base + suffix)).slice(0, 120);
 }
 
+function makeQuestionDocId(q, idx) {
+  const raw = (q && q.id) ? String(q.id) : ('q_' + Date.now() + '_' + idx);
+  return raw.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120);
+}
+
 function safeParse(str, fallback) {
   try {
     return typeof str === 'string' ? JSON.parse(str) : fallback;
   } catch (e) {
     return fallback;
+  }
+}
+
+function writeCache(fullKey, rawJson) {
+  window.EUJIAN_MEM[fullKey] = rawJson;
+  try {
+    localStorage.setItem(fullKey, rawJson);
+  } catch (e) {
+    /* localStorage > 5MB fallback: kept safely in EUJIAN_MEM */
   }
 }
 
@@ -108,11 +128,35 @@ function applyStateSnap(snap) {
       if (!SYNCED_STATE_KEYS.has(d.id)) return;
       const data = d.data();
       if (data && typeof data.payload === 'string') {
-        try {
-          localStorage.setItem('eujian.' + d.id, data.payload);
-        } catch (e) { /* ignore quota */ }
+        writeCache('eujian.' + d.id, data.payload);
       }
     });
+  } finally {
+    isApplyingRemote = false;
+  }
+}
+
+function applyQuestionsSnap(snap) {
+  isApplyingRemote = true;
+  try {
+    const items = [];
+    const nextIds = new Set();
+    const nextHashes = new Map();
+    snap.forEach((d) => {
+      const data = d.data();
+      if (data && typeof data.payload === 'string') {
+        const parsed = safeParse(data.payload, null);
+        if (parsed && typeof parsed === 'object') {
+          if (!parsed.id) parsed.id = d.id;
+          items.push(parsed);
+          nextIds.add(d.id);
+          nextHashes.set(d.id, data.payload);
+        }
+      }
+    });
+    knownQuestionIds = nextIds;
+    knownQuestionHashes = nextHashes;
+    writeCache(QUESTIONS_KEY, JSON.stringify(items));
   } finally {
     isApplyingRemote = false;
   }
@@ -137,12 +181,44 @@ function applyAttemptsSnap(snap) {
     });
     knownAttemptIds = nextIds;
     items.sort((a, b) => new Date(b.at || 0) - new Date(a.at || 0));
-    try {
-      localStorage.setItem(ATTEMPTS_KEY, JSON.stringify(items));
-    } catch (e) { /* ignore quota */ }
+    writeCache(ATTEMPTS_KEY, JSON.stringify(items));
   } finally {
     isApplyingRemote = false;
   }
+}
+
+async function pushQuestions(list) {
+  const user = auth.currentUser;
+  if (!isStaffUser(user) || !Array.isArray(list)) return;
+  const currentMap = new Map();
+
+  for (let i = 0; i < list.length; i++) {
+    const q = list[i];
+    if (!q || typeof q !== 'object') continue;
+    const docId = makeQuestionDocId(q, i);
+    q.id = docId;
+    currentMap.set(docId, JSON.stringify(q));
+  }
+
+  const ops = [];
+  for (const [docId, payload] of currentMap.entries()) {
+    if (knownQuestionHashes.get(docId) === payload) continue;
+    ops.push(
+      setDoc(doc(db, 'eujian_questions', docId), {
+        id: docId,
+        payload,
+        updatedAt: serverTimestamp()
+      })
+    );
+  }
+  for (const oldId of knownQuestionIds) {
+    if (!currentMap.has(oldId)) {
+      ops.push(deleteDoc(doc(db, 'eujian_questions', oldId)));
+    }
+  }
+  knownQuestionIds = new Set(currentMap.keys());
+  knownQuestionHashes = currentMap;
+  if (ops.length) await Promise.all(ops);
 }
 
 async function pushAttempts(list) {
@@ -180,7 +256,7 @@ async function pushAttempts(list) {
     }
   }
   knownAttemptIds = new Set(currentMap.keys());
-  await Promise.all(ops);
+  if (ops.length) await Promise.all(ops);
 }
 
 async function pushState(fullKey, value) {
@@ -212,6 +288,7 @@ function updateBadge(statusText, ok) {
 
 function detachListeners() {
   if (unsubState) { try { unsubState(); } catch (e) {} unsubState = null; }
+  if (unsubQuestions) { try { unsubQuestions(); } catch (e) {} unsubQuestions = null; }
   if (unsubAttempts) { try { unsubAttempts(); } catch (e) {} unsubAttempts = null; }
 }
 
@@ -220,21 +297,28 @@ async function attachAndHydrate(user) {
   if (!user) return;
   const staff = isStaffUser(user);
   const stateQuery = query(collection(db, 'eujian_state'), limit(50));
+  const questionsQuery = query(collection(db, 'eujian_questions'), limit(5000));
   const attemptsQuery = staff
-    ? query(collection(db, 'eujian_attempts'), limit(5000))
+    ? query(collection(db, 'eujian_attempts'), limit(10000))
     : query(collection(db, 'eujian_attempts'), where('uid', '==', user.uid), limit(200));
 
-  const [stateSnap, attemptsSnap] = await Promise.all([
+  const [stateSnap, questionsSnap, attemptsSnap] = await Promise.all([
     getDocs(stateQuery),
+    getDocs(questionsQuery),
     getDocs(attemptsQuery)
   ]);
   applyStateSnap(stateSnap);
+  applyQuestionsSnap(questionsSnap);
   applyAttemptsSnap(attemptsSnap);
   cloudConnected = true;
 
   unsubState = onSnapshot(stateQuery, (snap) => {
     applyStateSnap(snap);
   }, (err) => console.warn('[E-Ujian Cloud] state listener error:', err));
+
+  unsubQuestions = onSnapshot(questionsQuery, (snap) => {
+    applyQuestionsSnap(snap);
+  }, (err) => console.warn('[E-Ujian Cloud] questions listener error:', err));
 
   unsubAttempts = onSnapshot(attemptsQuery, (snap) => {
     applyAttemptsSnap(snap);
@@ -307,6 +391,12 @@ window.EUJIAN_CLOUD = {
       });
       return;
     }
+    if (fullKey === QUESTIONS_KEY) {
+      pushQuestions(value).catch((err) => {
+        console.error('[E-Ujian Cloud] Gagal menyimpan bank soal:', err);
+      });
+      return;
+    }
     const sk = shortKey(fullKey);
     if (SYNCED_STATE_KEYS.has(sk)) {
       pushState(fullKey, value).catch((err) => {
@@ -318,6 +408,10 @@ window.EUJIAN_CLOUD = {
     if (isApplyingRemote) return;
     if (fullKey === ATTEMPTS_KEY) {
       pushAttempts([]).catch((err) => console.error('[E-Ujian Cloud] Gagal hapus hasil:', err));
+      return;
+    }
+    if (fullKey === QUESTIONS_KEY) {
+      pushQuestions([]).catch((err) => console.error('[E-Ujian Cloud] Gagal hapus soal:', err));
       return;
     }
     const sk = shortKey(fullKey);

@@ -24,19 +24,31 @@ rules_version = '2';
 //   - list, write: denied (managed exclusively via Firebase Console / Admin SDK)
 //
 // Collection: eujian_state
-// Document ID: {stateKey} — MUST be one of the 14 allowlisted keys:
-//   'soalExtra', 'soalDeleted', 'soalSiswa', 'absensiUjian',
-//   'studentsExtra', 'studentsDeleted', 'teachersExtra', 'teachersDeleted',
-//   'akun', 'passwords', 'profiles', 'profilMadrasah', 'settings',
-//   'resultsDeleted'
+// Document ID: {stateKey} — MUST be one of the 15 allowlisted keys:
+//   'soalExtra', 'soalDeleted', 'schedulesExtra', 'schedulesDeleted',
+//   'absensiUjian', 'studentsExtra', 'studentsDeleted', 'teachersExtra',
+//   'teachersDeleted', 'akun', 'passwords', 'profiles', 'profilMadrasah',
+//   'settings', 'resultsDeleted'
 // Fields:
 //   - payload: string (required, max 900,000 bytes) - serialized JSON state
 //   - updatedAt: timestamp (required) - last update timestamp
 // Operations:
 //   - get: signed-in users for allowlisted stateKey
-//   - list: signed-in users (limit null or <= 50)
+//   - list: signed-in users (limit omitted or <= 50)
 //   - create, update: verified staff only, with strict schema validation
 //   - delete: denied (clearing state overwrites payload with empty JSON)
+//
+// Collection: eujian_questions
+// Document ID: {questionId} — non-empty string, max 128 chars (1 doc per question)
+// Fields:
+//   - id: string (required, immutable on update, 1..128 chars) - question ID
+//   - payload: string (required, max 700,000 bytes) - serialized question JSON
+//   - updatedAt: timestamp (required) - last update timestamp
+// Operations:
+//   - get: signed-in users for valid questionId
+//   - list: signed-in users (limit omitted or <= 5000)
+//   - create, update: verified staff only, strict schema, `id` immutable on update
+//   - delete: verified staff only
 //
 // Collection: eujian_attempts
 // Document ID: {attemptId} — non-empty string, max 128 chars
@@ -47,8 +59,8 @@ rules_version = '2';
 //   - updatedAt: timestamp (required) - last update timestamp
 // Operations:
 //   - get: staff, or signed-in student owning the attempt (resource.data.uid == auth.uid)
-//   - list: staff (limit null or <= 5000), or signed-in student filtered by
-//     `where('uid', '==', auth.currentUser.uid)` (limit null or <= 200)
+//   - list: staff (limit omitted or <= 10000), or signed-in student filtered by
+//     `where('uid', '==', auth.currentUser.uid)` (limit omitted or <= 200)
 //   - create: staff, or signed-in student creating their own attempt (uid == auth.uid)
 //   - update: staff, or signed-in student updating their own attempt; `id` and `uid` immutable
 //   - delete: verified staff only
@@ -105,7 +117,8 @@ service cloud.firestore {
       return stateKey in [
         'soalExtra',
         'soalDeleted',
-        'soalSiswa',
+        'schedulesExtra',
+        'schedulesDeleted',
         'absensiUjian',
         'studentsExtra',
         'studentsDeleted',
@@ -125,6 +138,23 @@ service cloud.firestore {
         hasRequiredFields(['payload', 'updatedAt']) &&
         data.payload is string &&
         data.payload.size() <= 900000 &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidQuestionId(questionId) {
+      return questionId is string &&
+        questionId.size() > 0 &&
+        questionId.size() <= 128;
+    }
+
+    function isValidQuestionDoc(data) {
+      return hasOnlyAllowedFields(['id', 'payload', 'updatedAt']) &&
+        hasRequiredFields(['id', 'payload', 'updatedAt']) &&
+        data.id is string &&
+        data.id.size() > 0 &&
+        data.id.size() <= 128 &&
+        data.payload is string &&
+        data.payload.size() <= 700000 &&
         data.updatedAt is timestamp;
     }
 
@@ -165,13 +195,24 @@ service cloud.firestore {
       allow delete: if false;
     }
 
+    match /eujian_questions/{questionId} {
+      allow get: if isSignedIn() && isValidQuestionId(questionId);
+      allow list: if isSignedIn() && hasValidQueryLimit(5000);
+      allow create: if isStaff() && isValidQuestionId(questionId) && isValidQuestionDoc(request.resource.data);
+      allow update: if isStaff() &&
+        isValidQuestionId(questionId) &&
+        isValidQuestionDoc(request.resource.data) &&
+        areImmutableFieldsUnchanged(['id']);
+      allow delete: if isStaff() && isValidQuestionId(questionId);
+    }
+
     match /eujian_attempts/{attemptId} {
       allow get: if isValidAttemptId(attemptId) && (
         isStaff() ||
         (isSignedIn() && resource.data.uid == request.auth.uid)
       );
       allow list: if (
-        isStaff() && hasValidQueryLimit(5000)
+        isStaff() && hasValidQueryLimit(10000)
       ) || (
         isSignedIn() &&
         resource.data.uid == request.auth.uid &&

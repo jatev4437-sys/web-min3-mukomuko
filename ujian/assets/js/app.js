@@ -20,17 +20,24 @@
   var store = {
     get: function (key, fallback) {
       try {
-        var raw = localStorage.getItem(key);
+        var mem = window.EUJIAN_MEM && Object.prototype.hasOwnProperty.call(window.EUJIAN_MEM, key)
+          ? window.EUJIAN_MEM[key]
+          : null;
+        var raw = mem !== null ? mem : localStorage.getItem(key);
         return raw ? JSON.parse(raw) : fallback;
       } catch (err) { return fallback; }
     },
     set: function (key, value) {
-      try { localStorage.setItem(key, JSON.stringify(value)); } catch (err) { /* ignore */ }
+      var raw = JSON.stringify(value);
+      window.EUJIAN_MEM = window.EUJIAN_MEM || Object.create(null);
+      window.EUJIAN_MEM[key] = raw;
+      try { localStorage.setItem(key, raw); } catch (err) { /* fallback to EUJIAN_MEM */ }
       if (window.EUJIAN_CLOUD && typeof window.EUJIAN_CLOUD.push === 'function') {
         window.EUJIAN_CLOUD.push(key, value);
       }
     },
     del: function (key) {
+      if (window.EUJIAN_MEM) delete window.EUJIAN_MEM[key];
       try { localStorage.removeItem(key); } catch (err) { /* ignore */ }
       if (window.EUJIAN_CLOUD && typeof window.EUJIAN_CLOUD.remove === 'function') {
         window.EUJIAN_CLOUD.remove(key);
@@ -456,7 +463,7 @@
       return ((x.studentId || x.nama) + '|' + x.mapel) !== key;
     });
     list.unshift(rec);
-    store.set('eujian.attempts', list.slice(0, 200));
+    store.set('eujian.attempts', list);
   }
 
   var ATTEMPT_HEADERS = ['Dikirim', 'NISN', 'Nama', 'Kelas', 'Mata Pelajaran', 'Tingkat', 'Benar PG', 'Jumlah PG', 'Nilai PG', 'Nilai Maks PG', 'Soal Uraian', 'Waktu Selesai'];
@@ -723,8 +730,16 @@
     return [new Date().toISOString(), s.tahunPelajaran, s.semester];
   }
 
+  function getSchedules() {
+    var extra = store.get('eujian.schedulesExtra', []);
+    var deleted = store.get('eujian.schedulesDeleted', []);
+    return DATA.schedules.concat(Array.isArray(extra) ? extra : []).filter(function (s) {
+      return deleted.indexOf(s.id) === -1;
+    });
+  }
+
   function sortedSchedules() {
-    return DATA.schedules.slice().sort(function (a, b) {
+    return getSchedules().slice().sort(function (a, b) {
       return (a.date + a.start).localeCompare(b.date + b.start);
     });
   }
@@ -1052,9 +1067,9 @@
     }
 
     var stats = [
-      { icon: 'users', cls: '', value: students.length, label: 'Total Siswa', note: 'Kelas 4, 5, dan 6' },
-      { icon: 'user-check', cls: 'gold', value: DATA.teachers.length, label: 'Guru & Tendik', note: 'Aktif mengajar' },
-      { icon: 'calendar', cls: 'blue', value: DATA.schedules.length, label: 'Ujian Terjadwal', note: 'UAS Ganjil ' + settings.tahunPelajaran },
+      { icon: 'users', cls: '', value: students.length, label: 'Total Siswa', note: 'Kelas 1–6' },
+      { icon: 'user-check', cls: 'gold', value: getTeachers().length, label: 'Guru & Tendik', note: 'Aktif mengajar' },
+      { icon: 'calendar', cls: 'blue', value: getSchedules().length, label: 'Ujian Terjadwal', note: settings.semester + ' ' + settings.tahunPelajaran },
       { icon: 'file-text', cls: '', value: getQuestions().length, label: 'Butir Soal', note: 'Pilihan ganda & uraian' }
     ];
     var statsEl = document.getElementById('homeStats');
@@ -1173,7 +1188,7 @@
     var kkm = Number(settings.kkm) || 70;
     var statsEl = document.getElementById('siswaStats');
     if (statsEl) {
-      var examCount = DATA.schedules.filter(function (s) { return level && s.kelas === level; }).length;
+      var examCount = getSchedules().filter(function (s) { return level && s.kelas === level; }).length;
       statsEl.innerHTML =
         '<div class="stat"><div class="stat-icon">' + icon('calendar') + '</div><div><strong>' + upcoming.length + '</strong><span class="stat-label">Ujian Mendatang</span><small>Kelas ' + esc(level || '—') + '</small></div></div>' +
         '<div class="stat"><div class="stat-icon gold">' + icon('bar-chart') + '</div><div><strong>' + (myResult ? num1(avg) : '—') + '</strong><span class="stat-label">Rata-rata Nilai</span><small>UAS Ganjil ' + esc(settings.tahunPelajaran) + '</small></div></div>' +
@@ -2324,20 +2339,30 @@
     var state = { kelas: 'all', mapel: 'all' };
     var kelasSel = document.getElementById('scheduleKelas');
     var mapelSel = document.getElementById('scheduleMapel');
+    var addBtn = document.getElementById('addScheduleBtn');
+    var actionHead = document.getElementById('scheduleActionHead');
+
+    var session = getSession();
+    var isStaff = session && STAFF_ROLES.indexOf(session.role) > -1;
+    if (isStaff && addBtn) addBtn.style.display = '';
+    if (isStaff && actionHead) actionHead.style.display = '';
 
     if (kelasSel) {
-      kelasSel.innerHTML = '<option value="all">Semua Kelas</option>' + ['4', '5', '6'].map(function (k) {
+      kelasSel.innerHTML = '<option value="all">Semua Kelas</option>' + ['1', '2', '3', '4', '5', '6'].map(function (k) {
         return '<option value="' + k + '">Kelas ' + k + '</option>';
       }).join('');
     }
-    if (mapelSel) {
-      var mapelList = Array.from(new Set(DATA.schedules.map(function (s) { return s.mapel; })));
+    function refreshMapelFilter() {
+      if (!mapelSel) return;
+      var mapelList = Array.from(new Set(MAPEL_LIST.concat(getSchedules().map(function (s) { return s.mapel; }).filter(Boolean))));
+      var cur = state.mapel;
       mapelSel.innerHTML = '<option value="all">Semua Mata Pelajaran</option>' + mapelList.map(function (m) {
         return '<option value="' + esc(m) + '">' + esc(m) + '</option>';
       }).join('');
+      mapelSel.value = cur;
     }
+    refreshMapelFilter();
 
-    var session = getSession();
     var myLevel = null;
     if (session && session.role === 'siswa') {
       var match = /Kelas\s+(\d)/.exec(session.detail || '');
@@ -2356,12 +2381,12 @@
       var next = upcoming[0];
       if (!next) {
         el.innerHTML = '<div class="date-badge"><strong>' + new Date().getDate() + '</strong><span>' + MONTHS_SHORT[new Date().getMonth()] + '</span></div>' +
-          '<div><div class="eyebrow">Jadwal Ujian</div><h3>Tidak ada ujian mendatang</h3><p>Seluruh jadwal pada periode ini telah selesai.</p></div>' +
+          '<div><div class="eyebrow">Jadwal Ujian</div><h3>Tidak ada ujian mendatang</h3><p>Belum ada jadwal aktif. Staf dapat menambah jadwal melalui tombol Tambah Jadwal.</p></div>' +
           '<div class="countdown-pill"><strong>0</strong><span>hari lagi</span></div>';
         return;
       }
       el.innerHTML = '<div class="date-badge"><strong>' + dayNumber(next.date) + '</strong><span>' + monthShort(next.date) + '</span></div>' +
-        '<div><div class="eyebrow">Ujian berikutnya · UAS Ganjil ' + esc(getSettings().tahunPelajaran) + '</div>' +
+        '<div><div class="eyebrow">Ujian berikutnya · ' + esc(getSettings().semester) + ' ' + esc(getSettings().tahunPelajaran) + '</div>' +
         '<h3>' + esc(next.mapel) + ' · Kelas ' + esc(next.kelas) + '</h3>' +
         '<p>' + esc(fmtFullDate(next.date)) + ' · ' + next.start + '–' + next.end + ' WIB · ' + esc(next.room) + ' · Pengawas: ' + esc(next.pengawas) + '</p></div>' +
         '<div class="countdown-pill"><strong>' + daysUntil(next.date) + '</strong><span>hari lagi</span></div>';
@@ -2373,22 +2398,114 @@
         var matchMapel = state.mapel === 'all' || s.mapel === state.mapel;
         return matchKelas && matchMapel;
       });
+      var cols = isStaff ? 9 : 8;
       tbody.innerHTML = list.length ? list.map(function (s, idx) {
         var status = scheduleStatus(s);
+        var actCell = isStaff
+          ? '<td><button type="button" class="btn ghost sm" data-del-sched="' + esc(s.id) + '" title="Hapus jadwal">' + icon('trash') + '</button></td>'
+          : '';
         return '<tr>' +
           '<td class="num">' + (idx + 1) + '</td>' +
           '<td><strong style="font-size:12px;font-weight:600">' + esc(fmtFullDate(s.date)) + '</strong></td>' +
-          '<td class="mono">' + s.start + '–' + s.end + '</td>' +
+          '<td class="mono">' + esc(s.start) + '–' + esc(s.end) + '</td>' +
           '<td><span class="badge info">' + esc(s.mapel) + '</span></td>' +
           '<td>Kelas ' + esc(s.kelas) + '</td>' +
-          '<td class="mono">' + esc(s.room) + '</td>' +
-          '<td>' + esc(s.pengawas) + '</td>' +
+          '<td class="mono">' + esc(s.room || '-') + '</td>' +
+          '<td>' + esc(s.pengawas || '-') + '</td>' +
           '<td><span class="badge ' + status.cls + '">' + status.label + '</span></td>' +
+          actCell +
         '</tr>';
-      }).join('') : '<tr><td colspan="8"><div class="empty-state">' + icon('calendar') + 'Tidak ada jadwal yang sesuai filter.</div></td></tr>';
+      }).join('') : '<tr><td colspan="' + cols + '"><div class="empty-state">' + icon('calendar') + 'Belum ada jadwal ujian.</div></td></tr>';
 
       var countEl = document.getElementById('scheduleCount');
       if (countEl) countEl.textContent = list.length + ' jadwal';
+    }
+
+    if (isStaff && addBtn) {
+      addBtn.addEventListener('click', function () {
+        var today = new Date().toISOString().slice(0, 10);
+        var mapelOpts = MAPEL_LIST.map(function (m) {
+          return '<option value="' + esc(m) + '">' + esc(m) + '</option>';
+        }).join('');
+        var kelasOpts = ['1', '2', '3', '4', '5', '6'].map(function (k) {
+          return '<option value="' + k + '">Kelas ' + k + '</option>';
+        }).join('');
+        openModal(
+          'Tambah Jadwal Ujian',
+          '<form id="addScheduleForm" class="form-grid">' +
+            '<div class="field"><label for="scMapel">Mata Pelajaran</label><select class="input" id="scMapel" required>' + mapelOpts + '</select></div>' +
+            '<div class="field"><label for="scKelas">Kelas</label><select class="input" id="scKelas" required>' + kelasOpts + '</select></div>' +
+            '<div class="field"><label for="scDate">Tanggal Ujian</label><input class="input" id="scDate" type="date" value="' + today + '" required></div>' +
+            '<div class="field"><label for="scStart">Jam Mulai</label><input class="input" id="scStart" type="time" value="07:30" required></div>' +
+            '<div class="field"><label for="scEnd">Jam Selesai</label><input class="input" id="scEnd" type="time" value="09:00" required></div>' +
+            '<div class="field"><label for="scRoom">Ruang</label><input class="input" id="scRoom" type="text" placeholder="Contoh: R-6A / R-6B" value="Ruang Ujian"></div>' +
+            '<div class="field" style="grid-column:1/-1"><label for="scPengawas">Pengawas</label><input class="input" id="scPengawas" type="text" placeholder="Nama guru pengawas"></div>' +
+          '</form>',
+          '<button type="button" class="btn ghost" data-close>Batal</button>' +
+          '<button type="button" class="btn" id="saveScheduleBtn">' + icon('save') + ' Simpan Jadwal</button>'
+        );
+        var saveBtn = document.getElementById('saveScheduleBtn');
+        if (saveBtn) {
+          saveBtn.onclick = function () {
+            var mapel = (document.getElementById('scMapel') || {}).value || '';
+            var kelas = (document.getElementById('scKelas') || {}).value || '';
+            var date = (document.getElementById('scDate') || {}).value || '';
+            var start = (document.getElementById('scStart') || {}).value || '07:30';
+            var end = (document.getElementById('scEnd') || {}).value || '09:00';
+            var room = String((document.getElementById('scRoom') || {}).value || '').trim() || ('R-' + kelas);
+            var pengawas = String((document.getElementById('scPengawas') || {}).value || '').trim() || '-';
+            if (!mapel || !kelas || !date) {
+              toast('Lengkapi mata pelajaran, kelas, dan tanggal.', 'danger');
+              return;
+            }
+            var extra = store.get('eujian.schedulesExtra', []);
+            if (!Array.isArray(extra)) extra = [];
+            extra.push({
+              id: 'J' + Date.now(),
+              date: date,
+              start: start,
+              end: end,
+              mapel: mapel,
+              kelas: kelas,
+              room: room,
+              pengawas: pengawas
+            });
+            store.set('eujian.schedulesExtra', extra);
+            closeModal();
+            refreshMapelFilter();
+            renderNext();
+            renderTable();
+            toast('Jadwal ujian berhasil ditambahkan dan tersimpan ke Firebase.');
+          };
+        }
+      });
+
+      tbody.addEventListener('click', function (event) {
+        var btn = event.target.closest('[data-del-sched]');
+        if (!btn) return;
+        var id = btn.getAttribute('data-del-sched');
+        confirmDialog({
+          title: 'Hapus jadwal ujian ini?',
+          message: 'Jadwal akan dihapus dari tampilan semua siswa dan guru.',
+          confirmText: 'Hapus',
+          danger: true
+        }).then(function (ok) {
+          if (!ok) return;
+          var extra = store.get('eujian.schedulesExtra', []);
+          if (Array.isArray(extra)) {
+            store.set('eujian.schedulesExtra', extra.filter(function (x) { return x.id !== id; }));
+          }
+          var deleted = store.get('eujian.schedulesDeleted', []);
+          if (!Array.isArray(deleted)) deleted = [];
+          if (deleted.indexOf(id) === -1) {
+            deleted.push(id);
+            store.set('eujian.schedulesDeleted', deleted);
+          }
+          renderNext();
+          renderTable();
+          toast('Jadwal ujian berhasil dihapus.');
+        });
+      });
     }
 
     if (kelasSel) kelasSel.addEventListener('change', function () { state.kelas = kelasSel.value; renderTable(); });
@@ -4729,7 +4846,7 @@
 
     function scheduleFor(kelas) {
       var level = kelas === 'all' ? '' : String(kelas).charAt(0);
-      var list = DATA.schedules.filter(function (s) { return !level || s.kelas === level; });
+      var list = getSchedules().filter(function (s) { return !level || s.kelas === level; });
       return list[0] || DATA.schedules[0] || null;
     }
 
@@ -5446,7 +5563,7 @@
     }
 
     var mapelList = [];
-    DATA.schedules.forEach(function (s) {
+    getSchedules().forEach(function (s) {
       if (s && s.mapel && mapelList.indexOf(s.mapel) === -1) mapelList.push(s.mapel);
     });
     if (mapelEl) {
